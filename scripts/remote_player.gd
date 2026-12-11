@@ -251,6 +251,11 @@ func _build_overhead_ui() -> void:
 	_ui_root.add_child(_hp_bar_fill)
 
 
+func set_overview_label(enabled: bool) -> void:
+	_name_label.pixel_size = 0.025 if enabled else 0.0065
+	_name_label.no_depth_test = enabled
+
+
 func _update_hp_bar() -> void:
 	if _hp_bar_fill == null or _hp_bar_mat == null:
 		return

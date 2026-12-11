@@ -35,6 +35,13 @@ var room_code: String = ""
 var is_host: bool = false
 var is_connected_to_room: bool = false
 var match_active: bool = false
+var team_mode := false
+var match_id := 0
+var _last_host_seen := 0.0
+var _team_result: Dictionary = {}
+var view_pitch: Dictionary = {}
+var pending_elimination: Dictionary = {}
+const TEAM_LIVES := 3
 
 # peer_id -> {"name": String, "wins": int, "kills": int, "alive": bool, "slot": int, "last_seen": float}
 var players: Dictionary = {}
@@ -71,12 +78,19 @@ func _process(delta: float) -> void:
 		if _heartbeat_timer >= 2.5:
 			_heartbeat_timer = 0.0
 			_publish_json("hb", {"id": my_id, "name": my_name})
+			if team_mode and not is_host and _now_sec() - _last_host_seen > 16.0:
+				connection_lost.emit("방장과의 연결이 끊겼습니다.")
+				return
+			if team_mode and not pending_elimination.is_empty():
+				_publish_json("elim", pending_elimination)
 			if is_host:
 				_prune_stale_players()
-				if match_active and not _round_ending:
+				if team_mode:
+					_broadcast_roster()
+				if match_active and not team_mode and not _round_ending:
 					_publish_json("sync_t", {"t": snappedf(round_time_left, 0.2)})
 
-	if is_connected_to_room and match_active and not _round_ending:
+	if is_connected_to_room and match_active and not _round_ending and not team_mode:
 		round_time_left = maxf(0.0, round_time_left - delta)
 		var cur_sec: int = int(ceilf(round_time_left))
 		if cur_sec != _last_emitted_timer_sec:
@@ -86,12 +100,13 @@ func _process(delta: float) -> void:
 			_finish_pvp_round()
 
 
-func host_room(player_name: String) -> String:
+func host_room(player_name: String, teams := false) -> String:
 	disconnect_room()
 	my_name = player_name.strip_edges()
 	if my_name.is_empty():
 		my_name = "방장"
 	is_host = true
+	team_mode = teams
 	_host_id = my_id
 	room_code = "%04d" % (randi() % 9000 + 1000)
 	_next_slot = 0
@@ -130,6 +145,11 @@ func disconnect_room() -> void:
 	room_code = ""
 	players.clear()
 	_seen_elims.clear()
+	team_mode = false
+	match_id = 0
+	_team_result.clear()
+	view_pitch.clear()
+	pending_elimination.clear()
 
 
 func _start_broker_connect() -> void:
@@ -225,25 +245,60 @@ func _prune_stale_players() -> void:
 func _broadcast_roster() -> void:
 	if not is_host:
 		return
-	_publish_json("roster", {"host": my_id, "players": players, "active": match_active})
+	_publish_json("roster", {"host": my_id, "players": players, "active": match_active, "teams": team_mode, "match": match_id, "result": _team_result})
+
+
+func team_of(pid: String) -> String:
+	return str(players.get(pid, {}).get("team", ""))
+
+
+func lives_of(pid: String) -> int:
+	return int(players.get(pid, {}).get("lives", 0))
+
+
+func valid_target(attacker: String, victim: String) -> bool:
+	if not team_mode:
+		return true
+	return match_active and lives_of(attacker) > 0 and lives_of(victim) > 0 and team_of(attacker) != team_of(victim)
+
+
+func select_team(team: String) -> void:
+	if team_mode and not is_host and not match_active and team in ["A", "B"]:
+		_publish_json("team", {"team": team})
+
+
+func can_start() -> bool:
+	if not team_mode:
+		return players.size() >= 2
+	var teams := {}
+	for pid in players:
+		if pid != _host_id:
+			var team := team_of(pid)
+			if team not in ["A", "B"]:
+				return false
+			teams[team] = true
+	return teams.size() == 2
 
 
 # --- Outgoing Game Messages ---
 
 func host_start_match() -> void:
-	if not is_host or not is_connected_to_room:
+	if not is_host or not is_connected_to_room or match_active or not can_start():
 		return
+	_team_result.clear()
+	match_id += 1
 	match_active = true
 	current_pvp_round = 1
 	round_time_left = ROUND_DURATION_SEC
 	_round_ending = false
 	_seen_elims.clear()
-	_seen_elims.clear()
+	pending_elimination.clear()
 	for pid in players.keys():
+		players[pid]["lives"] = TEAM_LIVES if team_mode and pid != my_id else 0
 		players[pid]["wins"] = 0
 		players[pid]["kills"] = 0
 		players[pid]["round_kills"] = 0
-		players[pid]["alive"] = true
+		players[pid]["alive"] = not team_mode or pid != my_id
 	var spawn_map: Dictionary = _build_spawn_map()
 	_broadcast_roster()
 	_publish_json("start", {"round": 1, "spawns": spawn_map, "t": ROUND_DURATION_SEC})
@@ -269,15 +324,18 @@ func _build_spawn_map() -> Dictionary:
 	var m: Dictionary = {}
 	var idx: int = 0
 	for pid in players.keys():
+		if team_mode and pid == _host_id:
+			continue
 		m[pid] = idx
 		idx += 1
 	return m
 
 
-func send_my_state(pos: Vector3, yaw: float, crouch: bool, hp: float) -> void:
+func send_my_state(pos: Vector3, yaw: float, crouch: bool, hp: float, pitch := 0.0) -> void:
 	_publish_json("state", {
 		"p": [snappedf(pos.x, 0.01), snappedf(pos.y, 0.01), snappedf(pos.z, 0.01)],
 		"y": snappedf(yaw, 0.005),
+		"pitch": snappedf(pitch, 0.005),
 		"c": 1 if crouch else 0,
 		"hp": snappedf(hp, 0.5),
 	})
@@ -309,6 +367,10 @@ func send_eliminated(attacker_id: String) -> void:
 	_elim_seq += 1
 	var eid: String = "%s_%d" % [my_id, _elim_seq]
 	var payload := {"vid": my_id, "aid": attacker_id, "eid": eid}
+	if team_mode:
+		payload["match"] = match_id
+		payload["life"] = lives_of(my_id)
+		pending_elimination = payload
 	_publish_json("elim", payload)
 	if is_host:
 		_handle_elimination(my_id, attacker_id, eid)
@@ -349,8 +411,20 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 	var sub: String = parts[3]
 
 	match sub:
+		"team":
+			var team := str(d.get("team", ""))
+			if is_host and team_mode and not match_active and players.has(sid) and team in ["A", "B"]:
+				players[sid]["team"] = team
+				_broadcast_roster()
+				roster_updated.emit(players)
+		"busy":
+			if not is_host and str(d.get("id", "")) == my_id:
+				status_changed.emit("이미 팀 대전이 진행 중입니다.", true)
 		"join":
 			if is_host and not sid.is_empty():
+				if team_mode and match_active and not players.has(sid):
+					_publish_json("busy", {"id": sid})
+					return
 				var p_name: String = str(d.get("name", "도전자"))
 				if not players.has(sid):
 					players[sid] = {
@@ -371,6 +445,8 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 			if is_host and players.has(sid):
 				players[sid]["last_seen"] = _now_sec()
 		"leave":
+			if team_mode and not is_host and sid == _host_id:
+				connection_lost.emit("방장이 방을 종료했습니다.")
 			if is_host and players.has(sid):
 				players.erase(sid)
 				_broadcast_roster()
@@ -378,22 +454,36 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 				if match_active:
 					_check_round_winner()
 		"roster":
-			if not is_host:
+			if not is_host and (_host_id.is_empty() or sid == _host_id) and sid == str(d.get("host", "")):
+				_last_host_seen = _now_sec()
 				_host_id = str(d.get("host", ""))
 				var active_flag: bool = bool(d.get("active", false))
 				var incoming: Variant = d.get("players", {})
 				if incoming is Dictionary:
+					team_mode = bool(d.get("teams", false))
+					match_id = int(d.get("match", 0))
 					players = (incoming as Dictionary).duplicate(true)
+					if not pending_elimination.is_empty() and lives_of(my_id) != int(pending_elimination.life):
+						pending_elimination.clear()
 					roster_updated.emit(players)
 				if players.has(my_id):
-					if active_flag and not match_active:
+					var result: Dictionary = d.get("result", {})
+					if team_mode and match_active and not active_flag and not result.is_empty():
+						match_active = false
+						_round_ending = true
+						pending_elimination.clear()
+						round_ended.emit(str(result.wid), str(result.wname), 1, true)
+					elif active_flag and not match_active:
+						current_pvp_round = 1
+						round_time_left = ROUND_DURATION_SEC
+						_seen_elims.clear()
 						match_active = true
 						_round_ending = false
 						match_started.emit(maxi(current_pvp_round, 1), _build_spawn_map())
 					else:
 						status_changed.emit("방 [%s] 입장 완료! 방장이 시작하길 기다리는 중..." % room_code, false)
 		"start":
-			if not is_host:
+			if not is_host and not match_active and players.has(my_id) and sid == _host_id:
 				match_active = true
 				current_pvp_round = 1
 				_round_ending = false
@@ -403,7 +493,7 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 				var sp: Dictionary = d.get("spawns", {})
 				match_started.emit(r_num, sp)
 		"round_start":
-			if not is_host:
+			if not team_mode and not is_host and sid == _host_id:
 				match_active = true
 				_round_ending = false
 				_seen_elims.clear()
@@ -415,7 +505,8 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 			if not is_host and match_active:
 				round_time_left = float(d.get("t", round_time_left))
 		"round_end":
-			if not is_host:
+			if not is_host and sid == _host_id and match_active:
+				pending_elimination.clear()
 				_round_ending = true
 				var wid: String = str(d.get("wid", ""))
 				var wname: String = str(d.get("wname", ""))
@@ -429,6 +520,9 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 					roster_updated.emit(players)
 				round_ended.emit(wid, wname, r_num, m_over)
 		"state":
+			if team_mode and lives_of(sid) <= 0:
+				return
+			view_pitch[sid] = float(d.get("pitch", 0.0))
 			var p_arr: Array = d.get("p", [0, 0, 0])
 			if p_arr.size() == 3:
 				var pos := Vector3(float(p_arr[0]), float(p_arr[1]), float(p_arr[2]))
@@ -437,6 +531,8 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 				var hp: float = float(d.get("hp", 100.0))
 				remote_state_received.emit(sid, pos, yaw, crouch, hp)
 		"throw":
+			if team_mode and (not match_active or lives_of(sid) <= 0):
+				return
 			var o_arr: Array = d.get("o", [0, 0, 0])
 			var v_arr: Array = d.get("v", [0, 0, 0])
 			if o_arr.size() == 3 and v_arr.size() == 3:
@@ -452,6 +548,8 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 		"hit":
 			var vid: String = str(d.get("vid", ""))
 			var aid: String = str(d.get("aid", sid))
+			if sid != aid or not valid_target(aid, vid):
+				return
 			var k_arr: Array = d.get("k", [0, 0, 0])
 			var k_dir := Vector3(float(k_arr[0]), float(k_arr[1]), float(k_arr[2])) if k_arr.size() == 3 else Vector3.ZERO
 			remote_hit_received.emit(
@@ -465,9 +563,11 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 			var vid: String = str(d.get("vid", sid))
 			var aid: String = str(d.get("aid", ""))
 			var eid: String = str(d.get("eid", ""))
-			if not eid.is_empty():
-				if _seen_elims.has(eid):
-					return
+			if vid != sid or (team_mode and (int(d.get("match", -1)) != match_id or int(d.get("life", -1)) != lives_of(vid) or lives_of(vid) <= 0)):
+				return
+			if _seen_elims.has(eid):
+				return
+			if not is_host:
 				_seen_elims[eid] = true
 			player_eliminated_received.emit(vid, aid)
 			if is_host:
@@ -483,11 +583,14 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 					_seen_elims[eid] = true
 				player_eliminated_received.emit(vid, aid)
 		"respawn":
+			if team_mode and lives_of(sid) <= 0:
+				return
 			var rp_arr: Array = d.get("p", [0, 0.85, 0])
 			var rpos := Vector3(float(rp_arr[0]), float(rp_arr[1]), float(rp_arr[2])) if rp_arr.size() == 3 else Vector3(0.0, 0.85, 0.0)
 			if is_host and players.has(sid):
 				players[sid]["alive"] = true
 				_broadcast_roster()
+				roster_updated.emit(players)
 			player_respawned_received.emit(sid, rpos)
 
 
@@ -500,12 +603,17 @@ func _handle_elimination(victim_id: String, attacker_id: String, elim_id: String
 		_seen_elims[elim_id] = true
 	if players.has(victim_id):
 		players[victim_id]["alive"] = false
+		if team_mode:
+			players[victim_id]["lives"] = maxi(0, lives_of(victim_id) - 1)
 	if not attacker_id.is_empty() and attacker_id != victim_id and players.has(attacker_id):
 		players[attacker_id]["kills"] = int(players[attacker_id].get("kills", 0)) + 1
 		players[attacker_id]["round_kills"] = int(players[attacker_id].get("round_kills", 0)) + 1
 	_publish_json("kill_event", {"vid": victim_id, "aid": attacker_id, "eid": elim_id})
 	_broadcast_roster()
 	roster_updated.emit(players)
+	if team_mode:
+		_check_round_winner()
+		return
 	if not attacker_id.is_empty() and players.has(attacker_id):
 		if int(players[attacker_id].get("round_kills", 0)) >= KILLS_TO_WIN_ROUND:
 			_finish_pvp_round()
@@ -517,7 +625,20 @@ var current_pvp_round: int = 1
 func _check_round_winner() -> void:
 	if not is_host or not match_active:
 		return
-	if players.size() <= 1:
+	if team_mode:
+		var remaining := {}
+		for pid in players:
+			if lives_of(pid) > 0:
+				remaining[team_of(pid)] = true
+		if remaining.size() <= 1:
+			var winner := "" if remaining.is_empty() else str(remaining.keys()[0])
+			var title := "무승부" if winner.is_empty() else winner + "팀"
+			match_active = false
+			_round_ending = true
+			_team_result = {"wid": winner, "wname": title}
+			_publish_json("round_end", {"wid": winner, "wname": title, "round": 1, "over": true, "players": players})
+			round_ended.emit(winner, title, 1, true)
+	elif players.size() <= 1:
 		_finish_pvp_round()
 
 

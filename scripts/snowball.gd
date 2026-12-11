@@ -180,7 +180,7 @@ func _on_impact(collider: Object, hit_pos: Vector3, hit_normal: Vector3) -> void
 			any_hit = true
 			any_killed = bool(res.get("killed", false))
 			any_headshot = bool(res.get("headshot", false))
-		elif is_instance_valid(collider) and collider.is_in_group("remote_players") and collider.get("is_alive"):
+		elif is_instance_valid(collider) and collider.is_in_group("remote_players") and collider.get("is_alive") and not collider.get_meta("friendly", false):
 			direct_remote = collider as Node
 			var is_hs: bool = collider.is_headshot_at(hit_pos)
 			var final_dmg: float = damage * (2.0 if is_hs else 1.0)
@@ -206,7 +206,7 @@ func _on_impact(collider: Object, hit_pos: Vector3, hit_normal: Vector3) -> void
 						if bool(s_res.get("killed", false)):
 							any_killed = true
 			for rnode in get_tree().get_nodes_in_group("remote_players"):
-				if not is_instance_valid(rnode) or rnode == direct_remote or not rnode.get("is_alive"):
+				if not is_instance_valid(rnode) or rnode == direct_remote or not rnode.get("is_alive") or rnode.get_meta("friendly", false):
 					continue
 				if rnode is Node3D:
 					var r_center: Vector3 = (rnode as Node3D).global_position + Vector3(0.0, 0.9, 0.0)

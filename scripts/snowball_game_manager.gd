@@ -132,6 +132,13 @@ var _lobby_menu_box: VBoxContainer
 var _lobby_room_box: VBoxContainer
 var _nick_input: LineEdit
 var _code_input: LineEdit
+var _match_type: OptionButton
+var _team_choices: HBoxContainer
+var _spectator_camera: Camera3D
+var _spectator_panel: PanelContainer
+var _spectator_list: VBoxContainer
+var _spectator_target := ""
+var _life_before_death := 0
 var _host_pw_box: HBoxContainer
 var _host_pw_input: LineEdit
 var _room_code_label: Label
@@ -219,6 +226,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	if _spectator_panel.visible:
+		_update_spectator_camera()
 	# Sync touch joystick into player
 	if player and _touch_controls and _touch_controls.visible:
 		player.touch_move_vec = _touch_controls.move_vector
@@ -254,7 +263,7 @@ func _process(delta: float) -> void:
 			_net_send_timer += delta
 			if _net_send_timer >= 0.05:
 				_net_send_timer = 0.0
-				net.send_my_state(player.global_position, player.rotation.y, player._is_crouching, player.hp)
+				net.send_my_state(player.global_position, player.rotation.y, player._is_crouching, player.hp, player.head.rotation.x)
 
 		if _pvp_respawn_timer > 0.0:
 			_pvp_respawn_timer -= delta
@@ -271,13 +280,13 @@ func _process(delta: float) -> void:
 
 func _apply_touch_mode(enabled: bool) -> void:
 	touch_ui_enabled = enabled
-	var active_play: bool = not _in_lobby and not _choosing_upgrade and not _game_ended
+	var active_play: bool = not _in_lobby and not _choosing_upgrade and not _game_ended and not _observing() and player.combat_enabled
 	if _top_card:
 		_top_card.visible = not _in_lobby
 	if _bottom_box:
-		_bottom_box.visible = not _in_lobby
+		_bottom_box.visible = not _in_lobby and not _observing()
 	if _touch_toggle_btn:
-		_touch_toggle_btn.visible = not _in_lobby
+		_touch_toggle_btn.visible = not _in_lobby and not _observing()
 		_touch_toggle_btn.text = "태블릿 터치: ON (T)" if enabled else "태블릿 터치: OFF (T)"
 	if _kill_log_box:
 		_kill_log_box.visible = is_pvp_mode and not _in_lobby
@@ -714,9 +723,10 @@ func _on_player_died_from(attacker_id: String) -> void:
 		_touch_controls.visible = false
 	if _crosshair_root:
 		_crosshair_root.visible = false
-	_pvp_respawn_timer = 3.0
+	_life_before_death = net.lives_of(net.my_id) if net.team_mode else 0
+	_pvp_respawn_timer = 0.0 if net.team_mode else 3.0
 	_pvp_respawn_last_sec = 3
-	_show_banner("쓰러졌습니다!", "3초 후 다시 부활합니다...", 2.6)
+	_show_banner("쓰러졌습니다!", "마지막 목숨을 사용했습니다." if _life_before_death == 1 else "3초 후 다시 부활합니다...", 2.6)
 	SnowSfx.play_2d(self, "game_over", -6.0)
 	if net:
 		_add_kill_log(attacker_id, net.my_id)
@@ -807,7 +817,7 @@ func _on_player_hp_changed(cur_hp: float, max_hp_val: float) -> void:
 
 
 func _on_mouse_capture_changed(captured: bool) -> void:
-	var active_play: bool = not _in_lobby and not _game_ended and not _choosing_upgrade
+	var active_play: bool = not _in_lobby and not _game_ended and not _choosing_upgrade and not _observing() and player.combat_enabled
 	if _crosshair_root:
 		_crosshair_root.visible = (captured or touch_ui_enabled) and active_play
 	if _mouse_prompt:
@@ -817,6 +827,11 @@ func _on_mouse_capture_changed(captured: bool) -> void:
 func _update_top_hud() -> void:
 	if is_pvp_mode and net:
 		var my_info: Dictionary = net.players.get(net.my_id, {})
+		if net.team_mode:
+			_round_label.text = "팀 대전"
+			_enemies_label.text = "방장 관전" if net.is_host else "%s팀 · %s" % [net.team_of(net.my_id), net.my_name]
+			_score_label.text = "" if net.is_host else "남은 목숨 %d / 3" % net.lives_of(net.my_id)
+			return
 		var my_wins: int = int(my_info.get("wins", 0))
 		var my_rk: int = int(my_info.get("round_kills", 0))
 		if _round_label:
@@ -1527,7 +1542,7 @@ func _build_lobby_ui() -> void:
 	_lobby_menu_box.add_child(solo_btn)
 
 	var host_btn := Button.new()
-	host_btn.text = "멀티 대전 - 방 만들기  (PvP)"
+	host_btn.text = "방 만들기 · 개인 대전 / 팀 대전"
 	host_btn.custom_minimum_size = Vector2(0, 50)
 	host_btn.add_theme_font_size_override("font_size", 16)
 	_style_glass_button(host_btn, Color(0.45, 0.62, 1.0), false)
@@ -1547,6 +1562,10 @@ func _build_lobby_ui() -> void:
 	_host_pw_box.visible = false
 	_lobby_menu_box.add_child(_host_pw_box)
 
+	_match_type = OptionButton.new()
+	_match_type.add_item("개인 대전")
+	_match_type.add_item("팀 대전")
+	_host_pw_box.add_child(_match_type)
 	_host_pw_input = LineEdit.new()
 	_host_pw_input.placeholder_text = "방장 비밀번호 입력"
 	_host_pw_input.secret = true
@@ -1615,6 +1634,16 @@ func _build_lobby_ui() -> void:
 	_room_status_label.add_theme_color_override("font_color", Color(0.78, 0.94, 1.0, 0.95))
 	_lobby_room_box.add_child(_room_status_label)
 
+	_team_choices = HBoxContainer.new()
+	_team_choices.alignment = BoxContainer.ALIGNMENT_CENTER
+	_team_choices.hide()
+	_lobby_room_box.add_child(_team_choices)
+	for team in ["A", "B"]:
+		var button := Button.new()
+		button.text = "%s팀 선택" % team
+		button.custom_minimum_size = Vector2(128, 42)
+		button.pressed.connect(net.select_team.bind(team))
+		_team_choices.add_child(button)
 	var plist_panel := PanelContainer.new()
 	plist_panel.custom_minimum_size = Vector2(0, 150)
 	plist_panel.add_theme_stylebox_override("panel", _make_glass_style(Color(0.05, 0.10, 0.20, 0.48), 14, 16, 12))
@@ -1655,9 +1684,99 @@ func _build_lobby_ui() -> void:
 			net.host_start_match()
 	)
 	rbtn_row.add_child(_host_start_btn)
+	_build_spectator_ui()
+
+
+func _observing() -> bool:
+	return is_pvp_mode and net.team_mode and net.is_host
+
+
+func _build_spectator_ui() -> void:
+	_spectator_camera = Camera3D.new()
+	add_child(_spectator_camera)
+	_spectator_panel = PanelContainer.new()
+	_hud.add_child(_spectator_panel)
+	_spectator_panel.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
+	_spectator_panel.offset_left = -216
+	_spectator_panel.offset_right = -12
+	_spectator_panel.anchor_top = 0.16
+	_spectator_panel.anchor_bottom = 0.84
+	_spectator_panel.add_theme_stylebox_override("panel", _make_glass_style(Color(0.04, 0.1, 0.19, 0.90), 12, 12, 10))
+	var column := VBoxContainer.new()
+	_spectator_panel.add_child(column)
+	var heading := Label.new()
+	heading.text = "참가자 목숨 · 관전"
+	column.add_child(heading)
+	var overhead := Button.new()
+	overhead.text = "전체 조망"
+	overhead.pressed.connect(func(): _select_view(""))
+	column.add_child(overhead)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	column.add_child(scroll)
+	_spectator_list = VBoxContainer.new()
+	_spectator_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_spectator_list)
+	_spectator_panel.hide()
+
+
+func _refresh_spectator_list() -> void:
+	if not _spectator_panel.visible:
+		return
+	for row in _spectator_list.get_children():
+		_spectator_list.remove_child(row)
+		row.queue_free()
+	for team in ["A", "B"]:
+		for pid in net.players:
+			if net.team_of(pid) != team:
+				continue
+			var button := Button.new()
+			var lives: int = net.lives_of(pid)
+			button.text = "%s팀 %s · %s" % [team, net.players[pid].name, "탈락" if lives == 0 else "%d / 3" % lives]
+			button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			button.disabled = lives == 0 or not net.players[pid].alive
+			button.pressed.connect(_select_view.bind(str(pid)))
+			_spectator_list.add_child(button)
+	if not _spectator_target.is_empty() and not net.players.get(_spectator_target, {}).get("alive", false):
+		_select_view("")
+
+
+func _select_view(pid: String) -> void:
+	_spectator_target = pid
+	for key in _remote_avatars:
+		var avatar = _remote_avatars[key]
+		if avatar.is_alive:
+			avatar.visible = key != pid
+		avatar.set_overview_label(pid.is_empty())
+	_update_spectator_camera()
+
+
+func _update_spectator_camera() -> void:
+	var avatar = _remote_avatars.get(_spectator_target)
+	if not is_instance_valid(avatar) or not avatar.is_alive:
+		_spectator_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+		var viewport_size := get_viewport().get_visible_rect().size
+		_spectator_camera.size = maxf(47.0, 52.0 * viewport_size.y / maxf(viewport_size.x - 220.0, 1.0))
+		_spectator_camera.global_position = Vector3(0, 48, 0)
+		_spectator_camera.global_rotation = Vector3(-PI / 2, 0, 0)
+	else:
+		_spectator_camera.projection = Camera3D.PROJECTION_PERSPECTIVE
+		_spectator_camera.global_position = avatar.global_position + Vector3.UP * (player.crouching_eye_height if avatar.is_crouching else player.standing_eye_height)
+		_spectator_camera.global_rotation = Vector3(net.view_pitch.get(_spectator_target, 0.0), avatar.rotation.y, 0.0)
+
+
+func _end_observing() -> void:
+	_spectator_target = ""
+	_spectator_panel.hide()
+	player.set_physics_process(true)
+	player.show()
+	player.camera.make_current()
 
 
 func _enter_lobby() -> void:
+	_end_observing()
+	_team_choices.hide()
 	_in_lobby = true
 	is_pvp_mode = false
 	_game_ended = false
@@ -1695,7 +1814,7 @@ func _on_host_pvp_pressed() -> void:
 		return
 	_host_pw_box.visible = false
 	_host_pw_input.text = ""
-	var code: String = net.host_room(_nick_input.text)
+	var code: String = net.host_room(_nick_input.text, _match_type.selected == 1)
 	_lobby_menu_box.visible = false
 	_lobby_room_box.visible = true
 	_room_code_label.text = "방 코드: %s" % code
@@ -1717,6 +1836,7 @@ func _on_join_pvp_pressed() -> void:
 
 
 func _on_leave_room_pressed() -> void:
+	_team_choices.hide()
 	if net:
 		net.disconnect_room()
 	_lobby_room_box.visible = false
@@ -1740,20 +1860,30 @@ func _on_net_room_ready(code: String, is_host_flag: bool) -> void:
 
 
 func _on_net_roster_updated(p_dict: Dictionary) -> void:
+	_team_choices.visible = net.team_mode and not net.is_host and _in_lobby and p_dict.has(net.my_id)
 	if _room_players_label:
 		var lines: PackedStringArray = []
 		var idx: int = 1
 		for pid in p_dict.keys():
 			var info: Dictionary = p_dict[pid]
 			var tag: String = " (나)" if pid == net.my_id else ""
+			if net.team_mode:
+				var team: String = net.team_of(pid)
+				tag += " · 방장 관전" if pid == net._host_id else (" · 팀 선택 중" if team.is_empty() else " · %s팀" % team)
 			lines.append("%d. %s%s" % [idx, str(info.get("name", "플레이어")), tag])
 			idx += 1
 		_room_players_label.text = "\n".join(lines) if not lines.is_empty() else "대기 중인 플레이어가 없습니다."
 	if _host_start_btn and net and net.is_host:
-		var enough: bool = p_dict.size() >= 2
+		var enough: bool = net.can_start()
 		_host_start_btn.disabled = not enough
 		_host_start_btn.text = "대전 시작! (%d명)" % p_dict.size() if enough else "대전 시작! (2명 이상)"
+		if net.team_mode:
+			_host_start_btn.text = "팀 대전 시작" if enough else "양 팀을 선택해 주세요"
 	if is_pvp_mode:
+		if net.team_mode and _life_before_death > 0 and net.lives_of(net.my_id) < _life_before_death:
+			_life_before_death = 0
+			if net.lives_of(net.my_id) > 0 and not _game_ended:
+				_pvp_respawn_timer = 3.0
 		for pid in p_dict.keys():
 			if pid != net.my_id and not _remote_avatars.has(pid):
 				_ensure_remote_avatar(pid)
@@ -1763,11 +1893,12 @@ func _on_net_roster_updated(p_dict: Dictionary) -> void:
 				if is_instance_valid(stale_av):
 					stale_av.queue_free()
 				_remote_avatars.erase(existing_pid)
+		_refresh_spectator_list()
 		_update_top_hud()
 
 
 func _on_net_connection_lost(reason: String) -> void:
-	if is_pvp_mode and not _in_lobby:
+	if is_pvp_mode or _lobby_room_box.visible:
 		_enter_lobby()
 		if _lobby_status_label:
 			_lobby_status_label.text = reason
@@ -1797,7 +1928,9 @@ func _on_pvp_round_started(round_num: int, spawn_map: Dictionary) -> void:
 
 
 func _begin_pvp_round(round_num: int, spawn_map: Dictionary) -> void:
+	_life_before_death = 0
 	_pvp_respawn_timer = 0.0
+	_end_observing()
 	_clear_all_dynamic_nodes()
 	_apply_round_atmosphere(round_num)
 
@@ -1812,25 +1945,46 @@ func _begin_pvp_round(round_num: int, spawn_map: Dictionary) -> void:
 		player.reset_for_new_game()
 		var my_slot: int = int(spawn_map.get(net.my_id, 0))
 		var my_sp: Vector3 = PVP_SPAWN_POINTS[my_slot % PVP_SPAWN_POINTS.size()]
-		player.respawn_at(my_sp, Vector3(0.0, 0.85, 0.0))
+		if _observing():
+			player.combat_enabled = false
+			player.set_physics_process(false)
+			player.hide()
+			player.global_position = Vector3(200, 1, 200)
+			_spectator_panel.show()
+			_spectator_camera.make_current()
+			_refresh_spectator_list()
+			_select_view("")
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		else:
+			player.respawn_at(my_sp, Vector3(0.0, 0.85, 0.0))
 
 	_apply_touch_mode(touch_ui_enabled)
 	_update_top_hud()
-	_show_banner("PVP ROUND %d" % round_num, "60초 데스매치! 최다 킬 달성 (3초 리스폰)", 2.2)
+	if net.team_mode:
+		_show_banner("팀 대전", "참가자마다 목숨 3개 · 마지막까지 살아남은 팀이 승리합니다", 2.2)
+	else:
+		_show_banner("PVP ROUND %d" % round_num, "60초 데스매치! 최다 킬 달성 (3초 리스폰)", 2.2)
 	SnowSfx.play_2d(self, "round_start", -5.0)
 
 
 func _ensure_remote_avatar(pid: String, spawn_map: Dictionary = {}) -> CharacterBody3D:
 	if _remote_avatars.has(pid) and is_instance_valid(_remote_avatars[pid]):
 		return _remote_avatars[pid]
-	if remotes_container == null or net == null or pid == net.my_id:
+	if remotes_container == null or net == null or pid == net.my_id or (net.team_mode and net.team_of(pid).is_empty()):
 		return null
 	var info: Dictionary = net.players.get(pid, {})
 	var slot: int = int(spawn_map.get(pid, info.get("slot", _remote_avatars.size())))
 	var sp: Vector3 = PVP_SPAWN_POINTS[slot % PVP_SPAWN_POINTS.size()]
 	var avatar: CharacterBody3D = REMOTE_PLAYER_SCRIPT.new() as CharacterBody3D
 	remotes_container.add_child(avatar)
-	avatar.setup(pid, str(info.get("name", "상대")), slot, sp)
+	var display_name: String = str(info.get("name", "상대"))
+	var color_slot := slot
+	if net.team_mode:
+		var team: String = net.team_of(pid)
+		display_name = "[%s] %s" % [team, display_name]
+		color_slot = 0 if team == "A" else 1
+		avatar.set_meta("friendly", team == net.team_of(net.my_id))
+	avatar.setup(pid, display_name, color_slot, sp)
 	_remote_avatars[pid] = avatar
 	return avatar
 
@@ -1838,7 +1992,7 @@ func _ensure_remote_avatar(pid: String, spawn_map: Dictionary = {}) -> Character
 func _do_pvp_respawn() -> void:
 	if not is_pvp_mode or _in_lobby or _game_ended:
 		return
-	if net and net._round_ending:
+	if net and (net._round_ending or (net.team_mode and net.lives_of(net.my_id) <= 0)):
 		return
 	var best_sp: Vector3 = PVP_SPAWN_POINTS[randi() % PVP_SPAWN_POINTS.size()]
 	var best_min_d: float = -1.0
@@ -1877,6 +2031,8 @@ func _on_pvp_snowball_fired(origin: Vector3, vel: Vector3, dmg: float, radius: f
 
 func _on_pvp_hit_landed(victim_id: String, dmg: float, headshot: bool, freeze_dur: float, knock_dir: Vector3) -> void:
 	if is_pvp_mode and net and net.is_connected_to_room:
+		if not net.valid_target(net.my_id, victim_id):
+			return
 		net.send_hit(victim_id, dmg, headshot, freeze_dur, knock_dir)
 
 
@@ -1992,7 +2148,8 @@ func _on_pvp_round_ended(winner_id: String, winner_name: String, round_num: int,
 			_touch_controls.visible = false
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		_on_mouse_capture_changed(false)
-		var i_won: bool = (net != null and winner_id == net.my_id)
+		_end_observing()
+		var i_won: bool = winner_id == (net.team_of(net.my_id) if net.team_mode else net.my_id) and not winner_id.is_empty()
 		SnowSfx.play_2d(self, "round_clear" if i_won else "game_over", -4.0)
 		_show_pvp_result_overlay(winner_name, i_won)
 		return
@@ -2013,6 +2170,10 @@ func _show_pvp_result_overlay(champion_name: String, i_won: bool) -> void:
 	if net:
 		for pid in net.players.keys():
 			var info: Dictionary = net.players[pid]
+			if net.team_mode:
+				if pid != net._host_id:
+					board.append("%s팀 · %s · 남은 목숨 %d" % [net.team_of(pid), info.name, net.lives_of(pid)])
+				continue
 			board.append("%s : %d승 (처치 %d)" % [str(info.get("name", "?")), int(info.get("wins", 0)), int(info.get("kills", 0))])
 	_overlay_stats.text = "\n".join(board)
 	if _restart_btn:
