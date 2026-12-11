@@ -1457,13 +1457,22 @@ func _build_lobby_ui() -> void:
 	modal.add_theme_stylebox_override("panel", glass_frame)
 	_lobby_overlay.add_child(modal)
 
+	var credit := Label.new()
+	credit.text = "출처 하모쌤"
+	credit.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	credit.add_theme_font_size_override("font_size", 16)
+	credit.add_theme_constant_override("outline_size", 4)
+	_lobby_overlay.add_child(credit)
+	credit.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT, Control.PRESET_MODE_MINSIZE)
+	credit.position -= Vector2(16, 12)
+
 	var root_v := VBoxContainer.new()
 	root_v.alignment = BoxContainer.ALIGNMENT_CENTER
 	root_v.add_theme_constant_override("separation", 13)
 	modal.add_child(root_v)
 
 	var title := Label.new()
-	title.text = "하모쌤의 스노우 파크"
+	title.text = "냉정초 스노우파크"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 38)
 	title.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))

@@ -3,7 +3,7 @@
 	<head>
 		<meta charset="utf-8">
 		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
-		<title>하모쌤의 스노우 파크</title>
+		<title>냉정초 스노우파크</title>
 		<style>
 * {
 	box-sizing: border-box;
@@ -127,6 +127,14 @@ body {
 	text-shadow: 0 2px 14px rgba(56, 178, 255, 0.55);
 }
 
+.start-credit {
+	position: absolute;
+	right: calc(16px + env(safe-area-inset-right));
+	bottom: calc(12px + env(safe-area-inset-bottom));
+	font-size: 14px;
+	pointer-events: none;
+}
+
 .game-sub {
 	margin: 6px 0 22px;
 	font-size: 13.5px;
@@ -245,7 +253,7 @@ body {
 			<div id="snow-layer" aria-hidden="true"></div>
 			<div class="loader-card">
 				<div class="badge-snow">❄️</div>
-				<h1 class="game-title">하모쌤의 스노우 파크</h1>
+				<h1 class="game-title">냉정초 스노우파크</h1>
 				<p class="game-sub">오로라 설원 실시간 눈싸움</p>
 
 				<div id="status-progress-wrap">
@@ -261,11 +269,12 @@ body {
 
 				<div id="status-notice"></div>
 			</div>
+			<span class="start-credit">출처 하모쌤</span>
 		</div>
 
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":29110732,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":"index.service.worker.js"};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":29184152,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":"index.service.worker.js"};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 
