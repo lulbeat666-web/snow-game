@@ -387,6 +387,32 @@ const engine = new Engine(GODOT_CONFIG);
 			displayFailureNotice(missingMsg + missing.join('\n'));
 		}
 	} else {
+		if ('serviceWorker' in navigator) {
+			navigator.serviceWorker.getRegistration().then((reg) => {
+				if (!reg) {
+					return;
+				}
+				const activateUpdate = (worker) => {
+					if (worker && navigator.serviceWorker.controller) {
+						worker.postMessage('update');
+					}
+				};
+				if (reg.waiting) {
+					activateUpdate(reg.waiting);
+				}
+				reg.addEventListener('updatefound', () => {
+					const nw = reg.installing;
+					if (nw) {
+						nw.addEventListener('statechange', () => {
+							if (nw.state === 'installed') {
+								activateUpdate(nw);
+							}
+						});
+					}
+				});
+				reg.update().catch(() => {});
+			}).catch(() => {});
+		}
 		setStatusMode('progress');
 		engine.startGame({
 			'onProgress': function (current, total) {

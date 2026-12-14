@@ -128,11 +128,13 @@ var _hud_visible: bool = true
 
 # Lobby UI
 var _lobby_overlay: ColorRect
+var _lobby_scroll: ScrollContainer
 var _lobby_menu_box: VBoxContainer
 var _lobby_room_box: VBoxContainer
 var _nick_input: LineEdit
 var _code_input: LineEdit
 var _match_type: OptionButton
+var _room_hint: Label
 var _team_choices: HBoxContainer
 var _spectator_camera: Camera3D
 var _spectator_panel: PanelContainer
@@ -1448,10 +1450,15 @@ func _build_lobby_ui() -> void:
 	# Translucent Glass Frame & Drop Shadow
 	var modal := PanelContainer.new()
 	modal.set_anchors_preset(Control.PRESET_CENTER)
-	modal.offset_left = -265
-	modal.offset_right = 265
-	modal.offset_top = -245
-	modal.offset_bottom = 245
+	var fit_modal := func():
+		var room_size := _lobby_overlay.size - Vector2(20, 24)
+		var half := room_size.clamp(Vector2.ONE, Vector2(540, 620)) * 0.5
+		modal.offset_left = -half.x
+		modal.offset_right = half.x
+		modal.offset_top = -half.y
+		modal.offset_bottom = half.y
+	_lobby_overlay.resized.connect(fit_modal)
+	fit_modal.call()
 	var glass_frame := StyleBoxFlat.new()
 	glass_frame.bg_color = Color(0.07, 0.16, 0.32, 0.34)
 	glass_frame.corner_radius_top_left = 24
@@ -1484,7 +1491,13 @@ func _build_lobby_ui() -> void:
 	var root_v := VBoxContainer.new()
 	root_v.alignment = BoxContainer.ALIGNMENT_CENTER
 	root_v.add_theme_constant_override("separation", 13)
-	modal.add_child(root_v)
+	_lobby_scroll = ScrollContainer.new()
+	_lobby_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_lobby_scroll.follow_focus = true
+	modal.add_child(_lobby_scroll)
+	root_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	root_v.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_lobby_scroll.add_child(root_v)
 
 	var title := Label.new()
 	title.text = "냉정초 스노우파크"
@@ -1565,6 +1578,9 @@ func _build_lobby_ui() -> void:
 	_match_type = OptionButton.new()
 	_match_type.add_item("개인 대전")
 	_match_type.add_item("팀 대전")
+	_match_type.custom_minimum_size = Vector2(114, 44)
+	_match_type.add_theme_font_size_override("font_size", 15)
+	_style_glass_button(_match_type, Color(0.45, 0.72, 1.0), false)
 	_host_pw_box.add_child(_match_type)
 	_host_pw_input = LineEdit.new()
 	_host_pw_input.placeholder_text = "방장 비밀번호 입력"
@@ -1634,23 +1650,34 @@ func _build_lobby_ui() -> void:
 	_room_status_label.add_theme_color_override("font_color", Color(0.78, 0.94, 1.0, 0.95))
 	_lobby_room_box.add_child(_room_status_label)
 
+	_room_hint = Label.new()
+	_room_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_room_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lobby_room_box.add_child(_room_hint)
 	_team_choices = HBoxContainer.new()
 	_team_choices.alignment = BoxContainer.ALIGNMENT_CENTER
+	_team_choices.add_theme_constant_override("separation", 12)
 	_team_choices.hide()
 	_lobby_room_box.add_child(_team_choices)
 	for team in ["A", "B"]:
 		var button := Button.new()
 		button.text = "%s팀 선택" % team
-		button.custom_minimum_size = Vector2(128, 42)
-		button.pressed.connect(net.select_team.bind(team))
+		button.custom_minimum_size = Vector2(142, 46)
+		button.add_theme_font_size_override("font_size", 16)
+		var accent := Color(0.28, 0.72, 1.0) if team == "A" else Color(1.0, 0.48, 0.38)
+		_style_glass_button(button, accent, false)
+		button.pressed.connect(func():
+			net.select_team(team)
+			_update_room_controls()
+		)
 		_team_choices.add_child(button)
 	var plist_panel := PanelContainer.new()
-	plist_panel.custom_minimum_size = Vector2(0, 150)
+	plist_panel.custom_minimum_size = Vector2(0, 120)
 	plist_panel.add_theme_stylebox_override("panel", _make_glass_style(Color(0.05, 0.10, 0.20, 0.48), 14, 16, 12))
 	_lobby_room_box.add_child(plist_panel)
 
 	var plist_scroll := ScrollContainer.new()
-	plist_scroll.custom_minimum_size = Vector2(0, 126)
+	plist_scroll.custom_minimum_size = Vector2(0, 96)
 	plist_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	plist_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	plist_panel.add_child(plist_scroll)
@@ -1658,6 +1685,7 @@ func _build_lobby_ui() -> void:
 	_room_players_label = Label.new()
 	_room_players_label.text = "참가자 목록을 불러오는 중..."
 	_room_players_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_room_players_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_room_players_label.add_theme_font_size_override("font_size", 15)
 	_room_players_label.add_theme_color_override("font_color", Color(0.95, 0.99, 1.0, 0.96))
 	plist_scroll.add_child(_room_players_label)
@@ -1683,7 +1711,9 @@ func _build_lobby_ui() -> void:
 		if net and net.is_host:
 			net.host_start_match()
 	)
-	rbtn_row.add_child(_host_start_btn)
+	_lobby_room_box.add_child(_host_start_btn)
+	_lobby_room_box.move_child(_host_start_btn, 1)
+	_lobby_room_box.move_child(_team_choices, 2)
 	_build_spectator_ui()
 
 
@@ -1817,9 +1847,10 @@ func _on_host_pvp_pressed() -> void:
 	var code: String = net.host_room(_nick_input.text, _match_type.selected == 1)
 	_lobby_menu_box.visible = false
 	_lobby_room_box.visible = true
+	if _lobby_scroll:
+		_lobby_scroll.scroll_vertical = 0
 	_room_code_label.text = "방 코드: %s" % code
-	_host_start_btn.visible = true
-	_host_start_btn.disabled = true
+	_update_room_controls()
 
 
 func _on_join_pvp_pressed() -> void:
@@ -1829,10 +1860,13 @@ func _on_join_pvp_pressed() -> void:
 		return
 	_lobby_menu_box.visible = false
 	_lobby_room_box.visible = true
+	if _lobby_scroll:
+		_lobby_scroll.scroll_vertical = 0
 	_room_code_label.text = "방 코드: %s" % code
 	_room_players_label.text = "방에 접속 중..."
 	_host_start_btn.visible = false
 	net.join_room(code, _nick_input.text)
+	_update_room_controls()
 
 
 func _on_leave_room_pressed() -> void:
@@ -1852,15 +1886,52 @@ func _on_net_status_changed(text: String, is_error: bool) -> void:
 		_lobby_status_label.text = text
 
 
-func _on_net_room_ready(code: String, is_host_flag: bool) -> void:
+func _on_net_room_ready(code: String, _is_host_flag: bool) -> void:
 	if _room_code_label:
 		_room_code_label.text = "방 코드: %s" % code
-	if _host_start_btn:
-		_host_start_btn.visible = is_host_flag
+	_update_room_controls()
+
+
+func _update_room_controls() -> void:
+	var awaiting_room: bool = not net.players.has(net.my_id)
+	_team_choices.visible = not net.is_host and (awaiting_room or net.team_mode)
+	_host_start_btn.visible = net.is_host
+	_host_start_btn.text = "팀 대전 시작" if net.team_mode else "대전 시작"
+	_host_start_btn.disabled = not net.is_connected_to_room or not net.can_start()
+	var active_team: String = net.team_of(net.my_id)
+	if active_team.is_empty():
+		active_team = net.requested_team
+	for i in _team_choices.get_child_count():
+		var btn := _team_choices.get_child(i) as Button
+		if btn:
+			var t := "A" if i == 0 else "B"
+			var accent := Color(0.28, 0.72, 1.0) if t == "A" else Color(1.0, 0.48, 0.38)
+			var selected := (active_team == t)
+			btn.text = "✓ %s팀 선택됨" % t if selected else "%s팀 선택" % t
+			_style_glass_button(btn, accent, selected)
+	if net.is_host:
+		if not net.is_connected_to_room:
+			_room_hint.text = "중계 서버에 연결하는 중..."
+		elif not _host_start_btn.disabled:
+			_room_hint.text = "시작할 준비가 됐어요."
+		elif net.team_mode:
+			_room_hint.text = "모두 팀을 선택하고 A팀과 B팀에 한 명 이상 있으면 시작할 수 있어요."
+		else:
+			_room_hint.text = "두 명 이상 모이면 시작할 수 있어요."
+	elif _team_choices.visible:
+		var team: String = net.team_of(net.my_id)
+		if not net.requested_team.is_empty() and net.requested_team != team:
+			_room_hint.text = "%s팀 선택 · 방장 확인 중" % net.requested_team
+		elif not team.is_empty():
+			_room_hint.text = "%s팀 · 방장이 시작하기 전까지 변경할 수 있어요." % team
+		else:
+			_room_hint.text = "팀 대전에 참가할 팀을 선택하세요."
+	else:
+		_room_hint.text = ""
 
 
 func _on_net_roster_updated(p_dict: Dictionary) -> void:
-	_team_choices.visible = net.team_mode and not net.is_host and _in_lobby and p_dict.has(net.my_id)
+	_update_room_controls()
 	if _room_players_label:
 		var lines: PackedStringArray = []
 		var idx: int = 1
@@ -1873,12 +1944,6 @@ func _on_net_roster_updated(p_dict: Dictionary) -> void:
 			lines.append("%d. %s%s" % [idx, str(info.get("name", "플레이어")), tag])
 			idx += 1
 		_room_players_label.text = "\n".join(lines) if not lines.is_empty() else "대기 중인 플레이어가 없습니다."
-	if _host_start_btn and net and net.is_host:
-		var enough: bool = net.can_start()
-		_host_start_btn.disabled = not enough
-		_host_start_btn.text = "대전 시작! (%d명)" % p_dict.size() if enough else "대전 시작! (2명 이상)"
-		if net.team_mode:
-			_host_start_btn.text = "팀 대전 시작" if enough else "양 팀을 선택해 주세요"
 	if is_pvp_mode:
 		if net.team_mode and _life_before_death > 0 and net.lives_of(net.my_id) < _life_before_death:
 			_life_before_death = 0

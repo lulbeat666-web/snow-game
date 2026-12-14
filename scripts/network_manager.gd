@@ -36,6 +36,7 @@ var is_host: bool = false
 var is_connected_to_room: bool = false
 var match_active: bool = false
 var team_mode := false
+var requested_team := ""
 var match_id := 0
 var _last_host_seen := 0.0
 var _team_result: Dictionary = {}
@@ -77,6 +78,10 @@ func _process(delta: float) -> void:
 		_heartbeat_timer += delta
 		if _heartbeat_timer >= 2.5:
 			_heartbeat_timer = 0.0
+			if not is_host and not players.has(my_id):
+				_send_join()
+			elif team_mode and not match_active and not requested_team.is_empty() and team_of(my_id) != requested_team:
+				_publish_json("team", {"team": requested_team})
 			_publish_json("hb", {"id": my_id, "name": my_name})
 			if team_mode and not is_host and _now_sec() - _last_host_seen > 16.0:
 				connection_lost.emit("방장과의 연결이 끊겼습니다.")
@@ -132,6 +137,7 @@ func join_room(code: String, player_name: String) -> void:
 		my_name = "도전자"
 	is_host = false
 	_host_id = ""
+	_last_host_seen = _now_sec()
 	players.clear()
 	_start_broker_connect()
 
@@ -142,10 +148,13 @@ func disconnect_room() -> void:
 	mqtt.close()
 	is_connected_to_room = false
 	match_active = false
+	is_host = false
+	_host_id = ""
 	room_code = ""
 	players.clear()
 	_seen_elims.clear()
 	team_mode = false
+	requested_team = ""
 	match_id = 0
 	_team_result.clear()
 	view_pitch.clear()
@@ -187,11 +196,15 @@ func _on_mqtt_subscribed() -> void:
 		roster_updated.emit(players)
 	else:
 		status_changed.emit("방장 응답 대기 중...", false)
-		_publish_json("join", {"id": my_id, "name": my_name})
+		_send_join()
+
+
+func _send_join() -> void:
+	_publish_json("join", {"id": my_id, "name": my_name, "team": requested_team})
 
 
 func _on_mqtt_disconnected() -> void:
-	if mqtt.connecting and not is_connected_to_room:
+	if not room_code.is_empty() and not is_connected_to_room:
 		_try_next_broker("예비 중계 채널로 재연결 중...")
 	elif is_connected_to_room:
 		var was_in_match: bool = match_active
@@ -210,8 +223,9 @@ func _topic(sub: String) -> String:
 func _publish_json(sub: String, data: Dictionary) -> void:
 	if not is_connected_to_room or not mqtt.is_mqtt_ready:
 		return
-	data["sid"] = my_id
-	mqtt.publish(_topic(sub), JSON.stringify(data))
+	var message := data.duplicate()
+	message["sid"] = my_id
+	mqtt.publish(_topic(sub), JSON.stringify(message))
 
 
 func _allocate_slot() -> int:
@@ -263,7 +277,12 @@ func valid_target(attacker: String, victim: String) -> bool:
 
 
 func select_team(team: String) -> void:
-	if team_mode and not is_host and not match_active and team in ["A", "B"]:
+	if is_host or match_active or team not in ["A", "B"]:
+		return
+	requested_team = team
+	if not players.has(my_id):
+		_send_join()
+	elif team_mode:
 		_publish_json("team", {"team": team})
 
 
@@ -370,7 +389,7 @@ func send_eliminated(attacker_id: String) -> void:
 	if team_mode:
 		payload["match"] = match_id
 		payload["life"] = lives_of(my_id)
-		pending_elimination = payload
+		pending_elimination = payload.duplicate()
 	_publish_json("elim", payload)
 	if is_host:
 		_handle_elimination(my_id, attacker_id, eid)
@@ -429,6 +448,7 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 				if not players.has(sid):
 					players[sid] = {
 						"name": p_name,
+						"team": str(d.get("team", "")) if team_mode and d.get("team") in ["A", "B"] else "",
 						"wins": 0,
 						"kills": 0,
 						"round_kills": 0,
@@ -439,6 +459,8 @@ func _on_mqtt_message(topic: String, payload: String) -> void:
 				else:
 					players[sid]["name"] = p_name
 					players[sid]["last_seen"] = _now_sec()
+					if team_mode and not match_active and d.get("team") in ["A", "B"]:
+						players[sid]["team"] = str(d.get("team", ""))
 				_broadcast_roster()
 				roster_updated.emit(players)
 		"hb":
